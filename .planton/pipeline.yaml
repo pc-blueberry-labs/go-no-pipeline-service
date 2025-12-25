@@ -1,0 +1,208 @@
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: go-no-pipeline-service
+  labels:
+    app.kubernetes.io/version: "1.0"
+  annotations:
+    tekton.dev/pipelines.minVersion: "0.38.0"
+spec:
+  description: |
+    Build and deploy pipeline for go-no-pipeline-service.
+    
+    Language: Go 1.21
+    Framework: HTTP REST API using gorilla/mux
+    Build Method: Dockerfile with BuildKit
+    
+    Tasks:
+    1. git-checkout - Clone repository
+    2. build-image - Build and push container image using BuildKit
+    3. kustomize-build - Generate Kubernetes deployment manifests
+
+  params:
+    # Git source parameters
+    - name: git-url
+      type: string
+      description: Git repository URL to clone
+    
+    - name: git-revision
+      type: string
+      description: Git revision to checkout (branch, tag, sha, ref)
+      default: "main"
+    
+    - name: project-root
+      type: string
+      description: Relative path to project root inside the repository
+      default: "."
+    
+    - name: sparse-checkout-directories
+      type: string
+      description: Comma-separated list of directories for sparse checkout (empty for full clone)
+      default: ""
+    
+    # Container image parameters
+    - name: image-name
+      type: string
+      description: Full container image name with registry and tag (e.g., registry/repo:tag)
+    
+    - name: dockerfile-path
+      type: string
+      description: Path to Dockerfile relative to project root
+      default: "Dockerfile"
+    
+    - name: build-args
+      type: string
+      description: "Build arguments for Docker build (one per line, format: KEY=value)"
+      default: ""
+    
+    - name: platforms
+      type: string
+      description: Target platforms for multi-arch builds (e.g., linux/amd64,linux/arm64)
+      default: ""
+    
+    # Kustomize parameters
+    - name: kustomize-base-directory
+      type: string
+      description: Path to kustomize base directory relative to project root
+      default: "_kustomize"
+    
+    - name: kustomize-manifests-config-map-name
+      type: string
+      description: Name of ConfigMap to store generated Kubernetes manifests
+    
+    - name: kustomize-manifests-config-map-namespace
+      type: string
+      description: Namespace for the Kustomize manifests ConfigMap
+      default: "planton-cloud-pipelines"
+    
+    # Dockerfile export parameters
+    - name: dockerfile-config-map-name
+      type: string
+      description: Name of ConfigMap to store Dockerfile content for debugging
+    
+    - name: dockerfile-config-map-namespace
+      type: string
+      description: Namespace for the Dockerfile ConfigMap
+      default: "planton-cloud-pipelines"
+    
+    # Resource tracking parameters
+    - name: owner-identifier-label-key
+      type: string
+      description: Label key for resource ownership tracking (e.g., pipeline-id)
+      default: ""
+    
+    - name: owner-identifier-label-value
+      type: string
+      description: Label value for resource ownership tracking (e.g., pln-abc123)
+      default: ""
+
+  workspaces:
+    - name: source
+      description: Workspace for source code shared across all tasks
+    
+    - name: package-credentials
+      description: Docker registry credentials (optional, auto-mounted via service account)
+      optional: true
+
+  tasks:
+    # Task 1: Clone Git repository
+    - name: git-checkout
+      taskRef:
+        resolver: git
+        params:
+          - name: url
+            value: "https://github.com/plantoncloud/tekton-hub.git"
+          - name: revision
+            value: "main"
+          - name: pathInRepo
+            value: "tasks/git-clone.yaml"
+      params:
+        - name: url
+          value: $(params.git-url)
+        - name: revision
+          value: $(params.git-revision)
+        - name: subdirectory
+          value: $(params.project-root)
+        - name: sparseCheckoutDirectories
+          value: $(params.sparse-checkout-directories)
+        - name: deleteExisting
+          value: "true"
+        - name: verbose
+          value: "true"
+        - name: depth
+          value: "1"
+      workspaces:
+        - name: output
+          workspace: source
+
+    # Task 2: Build and push container image with BuildKit
+    - name: build-image
+      taskRef:
+        resolver: git
+        params:
+          - name: url
+            value: "https://github.com/plantoncloud/tekton-hub.git"
+          - name: revision
+            value: "main"
+          - name: pathInRepo
+            value: "tasks/buildkit.yaml"
+      params:
+        - name: image
+          value: $(params.image-name)
+        - name: contextDir
+          value: $(params.project-root)
+        - name: dockerfilePath
+          value: $(params.dockerfile-path)
+        - name: platforms
+          value: $(params.platforms)
+        - name: cache
+          value: "true"
+        - name: push
+          value: "true"
+        - name: buildArgs
+          value: $(params.build-args)
+        - name: dockerfile-config-map-name
+          value: $(params.dockerfile-config-map-name)
+        - name: dockerfile-config-map-namespace
+          value: $(params.dockerfile-config-map-namespace)
+        - name: owner-identifier-label-key
+          value: $(params.owner-identifier-label-key)
+        - name: owner-identifier-label-value
+          value: $(params.owner-identifier-label-value)
+      workspaces:
+        - name: source
+          workspace: source
+        - name: dockerconfig
+          workspace: package-credentials
+      runAfter:
+        - git-checkout
+
+    # Task 3: Generate Kubernetes manifests with Kustomize
+    - name: kustomize-build
+      taskRef:
+        resolver: git
+        params:
+          - name: url
+            value: "https://github.com/plantoncloud/tekton-hub.git"
+          - name: revision
+            value: "main"
+          - name: pathInRepo
+            value: "tasks/kustomize-build.yaml"
+      params:
+        - name: config-map-name
+          value: $(params.kustomize-manifests-config-map-name)
+        - name: config-map-namespace
+          value: $(params.kustomize-manifests-config-map-namespace)
+        - name: project-root
+          value: $(params.project-root)
+        - name: kustomize-base-directory
+          value: $(params.kustomize-base-directory)
+        - name: owner-identifier-label-key
+          value: $(params.owner-identifier-label-key)
+        - name: owner-identifier-label-value
+          value: $(params.owner-identifier-label-value)
+      workspaces:
+        - name: source
+          workspace: source
+      runAfter:
+        - build-image
